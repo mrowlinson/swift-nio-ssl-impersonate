@@ -54,6 +54,14 @@ size_t CNIOBoringSSLShims_sk_X509_NAME_num(const STACK_OF(X509_NAME) *sk);
 size_t CNIOBoringSSLShims_sk_SSL_CIPHER_num(const STACK_OF(SSL_CIPHER) *sk);
 const SSL_CIPHER *CNIOBoringSSLShims_sk_SSL_CIPHER_value(const STACK_OF(SSL_CIPHER) *sk, size_t i);
 
+// Register brotli (alg_id=2) certificate compression on |ctx|. The
+// compressor returns failure (clients do not compress); the
+// decompressor uses Apple's libcompression on Darwin and is a stub
+// that fails on other platforms (cert compression is offer-only on
+// non-Apple). Returns the BoringSSL return code from
+// SSL_CTX_add_cert_compression_alg (1 on success, 0 on failure).
+int CNIOBoringSSLShims_register_brotli_cert_compression(SSL_CTX *ctx);
+
 #if defined(__cplusplus)
 }  // extern "C"
 #endif

@@ -14,6 +14,7 @@
 
 @_implementationOnly import CNIOBoringSSL
 @_implementationOnly import CNIOBoringSSLShims
+import Foundation
 import NIOCore
 
 #if canImport(Darwin)
@@ -532,26 +533,27 @@ public final class NIOSSLContext {
         // configuration's applicationProtocols (typically ["h2"] for the
         // Chrome impersonation case).
         if configuration.chromeImpersonation != nil {
-            for proto in configuration.encodedApplicationProtocols {
-                _ = proto.withUnsafeBufferPointer { bp -> Int32 in
-                    // Each encoded entry is `[len, byte, byte, ...]`; ALPS
-                    // takes just the bytes (no length prefix).
-                    guard let base = bp.baseAddress, bp.count > 1 else { return 1 }
-                    let length = Int(base[0])
-                    return CNIOBoringSSL_SSL_add_application_settings(
-                        ssl, base.advanced(by: 1), length, nil, 0
-                    )
+            // DEBUG bisect toggles (see DATADOME_BYPASS_PLAN.md §3 debug).
+            let disableALPS = ProcessInfo.processInfo.environment["CHROME_IMP_DISABLE_ALPS"] == "1"
+            let disableECH = ProcessInfo.processInfo.environment["CHROME_IMP_DISABLE_ECH_GREASE"] == "1"
+
+            if !disableALPS {
+                for proto in configuration.encodedApplicationProtocols {
+                    _ = proto.withUnsafeBufferPointer { bp -> Int32 in
+                        // Each encoded entry is `[len, byte, byte, ...]`; ALPS
+                        // takes just the bytes (no length prefix).
+                        guard let base = bp.baseAddress, bp.count > 1 else { return 1 }
+                        let length = Int(base[0])
+                        return CNIOBoringSSL_SSL_add_application_settings(
+                            ssl, base.advanced(by: 1), length, nil, 0
+                        )
+                    }
                 }
+                CNIOBoringSSL_SSL_set_alps_use_new_codepoint(ssl, 1)
             }
-            // Chrome 130+ uses the new ALPS codepoint (17613) instead of
-            // the draft codepoint (17513). Lexiforest's chrome142 signature
-            // emits the new codepoint.
-            CNIOBoringSSL_SSL_set_alps_use_new_codepoint(ssl, 1)
-            // encrypted_client_hello (65037): Chrome always advertises
-            // ECH support with a GREASE-style payload, even when the
-            // target server doesn't publish an ECH config. BoringSSL
-            // generates a random opaque advertisement for us.
-            CNIOBoringSSL_SSL_set_enable_ech_grease(ssl, 1)
+            if !disableECH {
+                CNIOBoringSSL_SSL_set_enable_ech_grease(ssl, 1)
+            }
         }
 
         let conn = SSLConnection(ownedSSL: ssl, parentContext: self)
@@ -717,14 +719,37 @@ extension NIOSSLContext {
     ) {
         switch profile {
         case .chrome145:
-            CNIOBoringSSL_SSL_CTX_set_permute_extensions(context, 1)
-            CNIOBoringSSL_SSL_CTX_set_grease_enabled(context, 1)
-            CNIOBoringSSL_SSL_CTX_enable_ocsp_stapling(context)              // status_request (5)
-            CNIOBoringSSL_SSL_CTX_enable_signed_cert_timestamps(context)     // signed_certificate_timestamp (18)
-            // compress_certificate (27): register brotli (alg_id=2) so the
-            // extension is emitted with the Chrome value. The decompressor
-            // wraps Apple libcompression on Darwin (see CNIOBoringSSLShims).
-            _ = CNIOBoringSSLShims_register_brotli_cert_compression(context)
+            let env = ProcessInfo.processInfo.environment
+            if env["CHROME_IMP_DISABLE_PERMUTE"] != "1" {
+                CNIOBoringSSL_SSL_CTX_set_permute_extensions(context, 1)
+            }
+            if env["CHROME_IMP_DISABLE_GREASE"] != "1" {
+                CNIOBoringSSL_SSL_CTX_set_grease_enabled(context, 1)
+            }
+            if env["CHROME_IMP_DISABLE_OCSP"] != "1" {
+                CNIOBoringSSL_SSL_CTX_enable_ocsp_stapling(context)              // status_request (5)
+            }
+            if env["CHROME_IMP_DISABLE_SCT"] != "1" {
+                CNIOBoringSSL_SSL_CTX_enable_signed_cert_timestamps(context)     // signed_certificate_timestamp (18)
+            }
+            if env["CHROME_IMP_DISABLE_BROTLI_CERT"] != "1" {
+                // compress_certificate (27): register brotli (alg_id=2) so the
+                // extension is emitted with the Chrome value. The decompressor
+                // wraps Apple libcompression on Darwin (see CNIOBoringSSLShims).
+                _ = CNIOBoringSSLShims_register_brotli_cert_compression(context)
+            }
+            if env["CHROME_IMP_DISABLE_KEY_SHARES_LIMIT"] != "1" {
+                // Chrome 142+ ClientHello carries 3 key shares: GREASE,
+                // x25519_MLKEM768 (4588), and x25519 (29). BoringSSL's
+                // default is 2 (the leading GREASE plus one entropy
+                // group), which leaks "Chrome-but-only-two-keyshares"
+                // — Cloudflare Bot Fight Mode and CloudFront's
+                // Lambda@Edge filters use this exact mismatch as a
+                // tell to redirect-loop the request. Lock the limit at
+                // 3 to match curl-impersonate's chrome_142.0.7444.176
+                // signature.
+                CNIOBoringSSL_SSL_CTX_set_key_shares_limit(context, 3)
+            }
         }
     }
 

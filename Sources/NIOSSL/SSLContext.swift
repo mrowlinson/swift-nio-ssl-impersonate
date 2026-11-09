@@ -409,11 +409,8 @@ public final class NIOSSLContext {
             returnCode = SSL_CTX_set_cipher_list(context, configuration.cipherSuites)
             precondition(1 == returnCode)
 
-            // Browser impersonation (lexiforest BoringSSL chrome145 patch).
-            // Applied AFTER cipher list because the patched
-            // SSL_CTX_set_cipher_list captures `ctx->cipher_order` for
-            // ClientHello replay — we want our chosen list to be the one
-            // that's replayed, not BoringSSL's default.
+            // Browser impersonation (context-level part). The per-connection
+            // part (ALPS, ECH GREASE, key shares) is in createConnection().
             if let profile = configuration.chromeImpersonation {
                 NIOSSLContext.applyChromeImpersonation(profile, context: context)
             }
@@ -635,15 +632,31 @@ public final class NIOSSLContext {
                         // takes just the bytes (no length prefix).
                         guard let base = bp.baseAddress, bp.count > 1 else { return 1 }
                         let length = Int(base[0])
-                        return CNIOBoringSSL_SSL_add_application_settings(
+                        return SSL_add_application_settings(
                             ssl, base.advanced(by: 1), length, nil, 0
                         )
                     }
                 }
-                CNIOBoringSSL_SSL_set_alps_use_new_codepoint(ssl, 1)
+                SSL_set_alps_use_new_codepoint(ssl, 1)
             }
             if !disableECH {
-                CNIOBoringSSL_SSL_set_enable_ech_grease(ssl, 1)
+                SSL_set_enable_ech_grease(ssl, 1)
+            }
+
+            // Key shares: the first three configured groups, in order
+            // (x25519_MLKEM768, x25519, secp256r1 for chrome145), plus the
+            // GREASE share BoringSSL adds itself. This reproduces the
+            // lexiforest patch's `SSL_CTX_set_key_shares_limit(ctx, 3)`,
+            // which offered the first `limit` groups of the configured list.
+            // BoringSSL 8eb25be has a stock API for it, so the patch is no
+            // longer needed. Without it BoringSSL offers at most one
+            // post-quantum and one classical share.
+            if ProcessInfo.processInfo.environment["CHROME_IMP_DISABLE_KEY_SHARES_LIMIT"] != "1" {
+                let keyShareGroups = Array(resolveGroupIDs(for: configuration.curves).prefix(3))
+                let rc = keyShareGroups.withUnsafeBufferPointer { groups in
+                    SSL_set1_client_key_shares(ssl, groups.baseAddress, groups.count)
+                }
+                precondition(rc == 1, "SSL_set1_client_key_shares failed")
             }
         }
 
@@ -791,19 +804,10 @@ extension NIOSSLContext {
     ///     and the ClientHello extension list (first + last). Stock
     ///     BoringSSL behaviour, gated off by NIOSSL's defaults.
     ///
-    /// SSL-level Chrome-only extensions (ALPS, compress_certificate,
-    /// ECH) require per-connection setters and are not wired here —
-    /// adding them would need NIOSSL plumbing changes outside this
-    /// file. Without them the resulting JA4 string will not be a
-    /// byte-for-byte match for Chrome 142+, but the cipher-list /
-    /// curves / sig-alg shape is sufficient to defeat the TLS
-    /// fingerprint checks DataDome and PerimeterX use in practice.
-    ///
-    /// The other patched setters from lexiforest's BoringSSL diff
-    /// (`set_extension_order`, `set_key_shares_limit`) are not wired
-    /// because they require Chrome-version-specific inputs and break
-    /// TLS 1.3 negotiation (TLS13_DOWNGRADE) when given wrong values.
-    /// They will return when the corpus side knows the right inputs.
+    /// The per-connection Chrome settings (ALPS, ECH GREASE and the three
+    /// initial key shares) need an SSL, so they are applied in
+    /// createConnection(). All of these are stock BoringSSL APIs; the
+    /// vendored BoringSSL carries no impersonation patch.
     private static func applyChromeImpersonation(
         _ profile: ChromeImpersonationProfile,
         context: OpaquePointer
@@ -812,34 +816,22 @@ extension NIOSSLContext {
         case .chrome145:
             let env = ProcessInfo.processInfo.environment
             if env["CHROME_IMP_DISABLE_PERMUTE"] != "1" {
-                CNIOBoringSSL_SSL_CTX_set_permute_extensions(context, 1)
+                SSL_CTX_set_permute_extensions(context, 1)
             }
             if env["CHROME_IMP_DISABLE_GREASE"] != "1" {
-                CNIOBoringSSL_SSL_CTX_set_grease_enabled(context, 1)
+                SSL_CTX_set_grease_enabled(context, 1)
             }
             if env["CHROME_IMP_DISABLE_OCSP"] != "1" {
-                CNIOBoringSSL_SSL_CTX_enable_ocsp_stapling(context)              // status_request (5)
+                SSL_CTX_enable_ocsp_stapling(context)              // status_request (5)
             }
             if env["CHROME_IMP_DISABLE_SCT"] != "1" {
-                CNIOBoringSSL_SSL_CTX_enable_signed_cert_timestamps(context)     // signed_certificate_timestamp (18)
+                SSL_CTX_enable_signed_cert_timestamps(context)     // signed_certificate_timestamp (18)
             }
             if env["CHROME_IMP_DISABLE_BROTLI_CERT"] != "1" {
                 // compress_certificate (27): register brotli (alg_id=2) so the
                 // extension is emitted with the Chrome value. The decompressor
                 // wraps Apple libcompression on Darwin (see CNIOBoringSSLShims).
                 _ = CNIOBoringSSLShims_register_brotli_cert_compression(context)
-            }
-            if env["CHROME_IMP_DISABLE_KEY_SHARES_LIMIT"] != "1" {
-                // Chrome 142+ ClientHello carries 3 key shares: GREASE,
-                // x25519_MLKEM768 (4588), and x25519 (29). BoringSSL's
-                // default is 2 (the leading GREASE plus one entropy
-                // group), which leaks "Chrome-but-only-two-keyshares"
-                // — Cloudflare Bot Fight Mode and CloudFront's
-                // Lambda@Edge filters use this exact mismatch as a
-                // tell to redirect-loop the request. Lock the limit at
-                // 3 to match curl-impersonate's chrome_142.0.7444.176
-                // signature.
-                CNIOBoringSSL_SSL_CTX_set_key_shares_limit(context, 3)
             }
         }
     }

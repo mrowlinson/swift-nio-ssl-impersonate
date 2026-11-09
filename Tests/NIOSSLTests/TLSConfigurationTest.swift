@@ -1782,7 +1782,7 @@ class TLSConfigurationTest: XCTestCase {
         // so that we're testing these best effort functions.
         XCTAssertEqual(
             MemoryLayout<TLSConfiguration>.size,
-            274,
+            275,
             "TLSConfiguration has changed size: you probably need to update this test!"
         )
 
@@ -1849,6 +1849,7 @@ class TLSConfigurationTest: XCTestCase {
             { $0.tls13PreSharedKeyClientCallback = { _, promise in promise.succeed(.init(preSharedKeys: [])) } },
             { $0.tls13PreSharedKeyServerCallback = { _, promise in promise.succeed(.init(preSharedKeys: [])) } },
             { $0.tls13PreSharedKeyPolicy = .preSharedKeyOrCertificate },
+            { $0.chromeImpersonation = .chrome145 },
         ]
 
         for (index, transform) in transforms.enumerated() {

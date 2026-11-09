@@ -675,6 +675,7 @@ extension TLSConfiguration {
             && isPSKServerProviderEqual && self.pskHint == comparing.pskHint && isTLS13PreSharedKeyClientCallbackEqual
             && isTLS13PreSharedKeyServerCallbackEqual
             && self.tls13PreSharedKeyPolicy == comparing.tls13PreSharedKeyPolicy
+            && self.chromeImpersonation == comparing.chromeImpersonation
     }
 
     /// Returns a best effort hash of this TLS configuration.
@@ -710,6 +711,7 @@ extension TLSConfiguration {
         hasher.combine(ClosureBits(self.tls13PreSharedKeyClientCallback))
         hasher.combine(ClosureBits(self.tls13PreSharedKeyServerCallback))
         hasher.combine(self.tls13PreSharedKeyPolicy)
+        hasher.combine(chromeImpersonation)
     }
 
     /// Creates a TLS configuration for use with client-side contexts.

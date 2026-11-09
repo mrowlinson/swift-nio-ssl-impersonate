@@ -1782,7 +1782,7 @@ class TLSConfigurationTest: XCTestCase {
         // so that we're testing these best effort functions.
         XCTAssertEqual(
             MemoryLayout<TLSConfiguration>.size,
-            234,
+            235,
             "TLSConfiguration has changed size: you probably need to update this test!"
         )
 
@@ -1846,6 +1846,7 @@ class TLSConfigurationTest: XCTestCase {
             { $0.pskClientProvider = pskClientProvider },
             { $0.pskServerProvider = pskServerProvider },
             { $0.pskHint = "hint" },
+            { $0.chromeImpersonation = .chrome145 },
         ]
 
         for (index, transform) in transforms.enumerated() {

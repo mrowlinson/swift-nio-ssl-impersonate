@@ -616,6 +616,7 @@ extension TLSConfiguration {
             && self.renegotiationSupport == comparing.renegotiationSupport
             && self.sendCANameList == comparing.sendCANameList && isSSLContextCallbackEqual && isPSKClientProviderEqual
             && isPSKServerProviderEqual && self.pskHint == comparing.pskHint
+            && self.chromeImpersonation == comparing.chromeImpersonation
     }
 
     /// Returns a best effort hash of this TLS configuration.
@@ -648,6 +649,7 @@ extension TLSConfiguration {
         }
         hasher.combine(ClosureBits(sslContextCallback))
         hasher.combine(pskHint)
+        hasher.combine(chromeImpersonation)
     }
 
     /// Creates a TLS configuration for use with client-side contexts.

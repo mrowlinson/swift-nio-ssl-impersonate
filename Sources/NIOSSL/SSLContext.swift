@@ -626,7 +626,15 @@ public final class NIOSSLContext {
             let disableECH = ProcessInfo.processInfo.environment["CHROME_IMP_DISABLE_ECH_GREASE"] == "1"
 
             if !disableALPS {
-                for proto in configuration.encodedApplicationProtocols {
+                // Chrome 159 registers ALPS for h2 only even though ALPN also
+                // offers http/1.1; chrome145 registered every ALPN protocol.
+                let alpsProtocols: [[UInt8]]
+                if configuration.chromeImpersonation == .chrome159 {
+                    alpsProtocols = configuration.encodedApplicationProtocols.filter { $0 == [2, 0x68, 0x32] }
+                } else {
+                    alpsProtocols = configuration.encodedApplicationProtocols
+                }
+                for proto in alpsProtocols {
                     _ = proto.withUnsafeBufferPointer { bp -> Int32 in
                         // Each encoded entry is `[len, byte, byte, ...]`; ALPS
                         // takes just the bytes (no length prefix).
@@ -652,7 +660,9 @@ public final class NIOSSLContext {
             // longer needed. Without it BoringSSL offers at most one
             // post-quantum and one classical share.
             if ProcessInfo.processInfo.environment["CHROME_IMP_DISABLE_KEY_SHARES_LIMIT"] != "1" {
-                let keyShareGroups = Array(resolveGroupIDs(for: configuration.curves).prefix(3))
+                // chrome145 offers three real key shares, chrome159 two.
+                let keyShareCount = configuration.chromeImpersonation == .chrome159 ? 2 : 3
+                let keyShareGroups = Array(resolveGroupIDs(for: configuration.curves).prefix(keyShareCount))
                 let rc = keyShareGroups.withUnsafeBufferPointer { groups in
                     SSL_set1_client_key_shares(ssl, groups.baseAddress, groups.count)
                 }
@@ -813,7 +823,7 @@ extension NIOSSLContext {
         context: OpaquePointer
     ) {
         switch profile {
-        case .chrome145:
+        case .chrome145, .chrome159:
             let env = ProcessInfo.processInfo.environment
             if env["CHROME_IMP_DISABLE_PERMUTE"] != "1" {
                 SSL_CTX_set_permute_extensions(context, 1)
@@ -832,6 +842,13 @@ extension NIOSSLContext {
                 // extension is emitted with the Chrome value. The decompressor
                 // wraps Apple libcompression on Darwin (see CNIOBoringSSLShims).
                 _ = CNIOBoringSSLShims_register_brotli_cert_compression(context)
+            }
+            if profile == .chrome159 && env["CHROME_IMP_DISABLE_TRUST_ANCHORS"] != "1" {
+                // trust_anchors (51764): Chrome 159 requests its root store's
+                // trust anchor IDs (draft-ietf-tls-trust-anchor-ids).
+                let ids = chrome159TrustAnchorIDs
+                let rc = ids.withUnsafeBufferPointer { SSL_CTX_set1_requested_trust_anchors(context, $0.baseAddress, $0.count) }
+                precondition(rc == 1, "SSL_CTX_set1_requested_trust_anchors failed")
             }
         }
     }

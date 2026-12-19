@@ -3,7 +3,7 @@
 // Chrome 145 ClientHello probe.
 //
 // Connects to https://tls.peet.ws/api/all (or any URL passed as argv[1])
-// using `TLSConfiguration.chrome145Impersonation()` and writes the
+// using `TLSConfiguration.chrome159Impersonation()` (argv[2] = "145" for the old shape) and writes the
 // response body to stdout. Use the JSON to read the JA4 / JA3N /
 // peetprint values produced by this fork's TLS handshake and compare
 // against lexiforest's reference signatures
@@ -65,7 +65,10 @@ else {
 let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 defer { try? group.syncShutdownGracefully() }
 
-let sslContext = try NIOSSLContext(configuration: .chrome145Impersonation())
+// Profile: second argument or CHROME_PROBE_PROFILE ("145" or "159"; default 159).
+let profileName = arguments.dropFirst(2).first ?? ProcessInfo.processInfo.environment["CHROME_PROBE_PROFILE"] ?? "159"
+let probeConfiguration: TLSConfiguration = profileName == "145" ? .chrome145Impersonation() : .chrome159Impersonation()
+let sslContext = try NIOSSLContext(configuration: probeConfiguration)
 let promise = group.next().makePromise(of: Data.self)
 
 let bootstrap = ClientBootstrap(group: group)
